@@ -549,6 +549,55 @@ test('reduced motion still reaches the requested snap and closes', async () => {
   await expect.element(page.getByTestId('container')).not.toBeInTheDocument();
 });
 
+describe('modal effect', () => {
+  test('does not probe the safe-area inset without modalEffectRootId', async () => {
+    const setProperty = vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty');
+    const sheetRef = createRef<SheetRef>();
+    await render(<TestSheet sheetRef={sheetRef} />);
+    await expectSheetAt({ sheetRef, y: 0 });
+
+    const probes = setProperty.mock.calls.filter(([name]) =>
+      name.startsWith('--rms-')
+    );
+    expect(probes).toEqual([]);
+  });
+
+  test('offsets the root by the safe-area inset when modalEffectRootId is set after mount', async () => {
+    const setProperty = vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty');
+    const getPropertyValue = CSSStyleDeclaration.prototype.getPropertyValue;
+    vi.spyOn(
+      CSSStyleDeclaration.prototype,
+      'getPropertyValue'
+    ).mockImplementation(function (this: CSSStyleDeclaration, name: string) {
+      return name === '--rms-sat' ? '47px' : getPropertyValue.call(this, name);
+    });
+    const sheetRef = createRef<SheetRef>();
+    const screen = await render(
+      <div id="app-root">
+        <TestSheet sheetRef={sheetRef} sheetProps={{ isOpen: false }} />
+      </div>
+    );
+
+    await screen.rerender(
+      <div id="app-root">
+        <TestSheet
+          sheetRef={sheetRef}
+          sheetProps={{ modalEffectRootId: 'app-root' }}
+        />
+      </div>
+    );
+    await expectSheetAt({ sheetRef, y: 0 });
+
+    await expect
+      .poll(() => document.getElementById('app-root')?.style.transform)
+      .toContain('translate3d(0px, 71px, 0px)');
+    expect(setProperty).toHaveBeenCalledWith(
+      '--rms-sat',
+      'env(safe-area-inset-top)'
+    );
+  });
+});
+
 function TestSheet({
   sheetRef,
   sheetProps,

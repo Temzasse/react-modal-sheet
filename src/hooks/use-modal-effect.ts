@@ -1,9 +1,8 @@
 import { type MotionValue, transform } from 'motion';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import type { SheetDetent, SheetSnapPoint } from '../types';
 import { clamp } from '../utils';
-import { useSafeAreaInsets } from './use-safe-area-insets';
 import { useStableCallback } from './use-stable-callback';
 
 export function useModalEffect({
@@ -21,7 +20,7 @@ export function useModalEffect({
   snapPoints: SheetSnapPoint[];
   startThreshold?: number;
 }) {
-  const insetTop = useSafeAreaInsets().top;
+  const insetTopRef = useRef(0);
 
   let rootId: string | undefined = _rootId;
 
@@ -80,7 +79,7 @@ export function useModalEffect({
     // Make sure progress is between 0 and 1
     progress = Math.max(0, Math.min(1, progress));
 
-    updateModalEffect(rootId, { progress, insetTop });
+    updateModalEffect(rootId, { progress, insetTop: insetTopRef.current });
   });
 
   const handleYComplete = useStableCallback(() => {
@@ -94,6 +93,10 @@ export function useModalEffect({
 
   useEffect(() => {
     if (!rootId) return;
+
+    // Measuring writes to `:root` and restyles the whole document, so only do
+    // it when the modal effect is enabled.
+    insetTopRef.current = getSafeAreaInsetTop();
 
     const removeStartListener = y.on('animationStart', () => {
       if (rootId) setupModalEffect(rootId);
@@ -201,6 +204,16 @@ function cleanupModalEffect(rootId: string) {
   root.style.removeProperty('transform');
   root.style.removeProperty('border-top-right-radius');
   root.style.removeProperty('border-top-left-radius');
+}
+
+function getSafeAreaInsetTop() {
+  const root = document.documentElement;
+
+  root.style.setProperty('--rms-sat', 'env(safe-area-inset-top)');
+  const value = getComputedStyle(root).getPropertyValue('--rms-sat');
+  root.style.removeProperty('--rms-sat');
+
+  return parseInt(value, 10) || 0;
 }
 
 function getModalEffectTarget(rootId: string) {
