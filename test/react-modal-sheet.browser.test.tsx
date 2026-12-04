@@ -1,5 +1,12 @@
 import React, { createRef, StrictMode, type RefObject } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import {
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+  type MockInstance,
+} from 'vitest';
 import { render } from 'vitest-browser-react';
 import { page, userEvent, type Locator } from 'vitest/browser';
 
@@ -9,6 +16,7 @@ import {
   type SheetHeaderProps,
   type SheetProps,
   type SheetRef,
+  useVirtualKeyboard,
 } from '../src';
 
 test('opens, closes, and reopens with ordered lifecycle callbacks', async () => {
@@ -597,6 +605,148 @@ describe('modal effect', () => {
     );
   });
 });
+
+describe('keyboard avoidance', () => {
+  test('a closed sheet does not set the keyboard inset on the document root', async () => {
+    const setProperty = vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty');
+    await render(<TestSheet sheetProps={{ isOpen: false }} />);
+
+    expect(getKeyboardInsets(setProperty, document.documentElement)).toEqual(
+      []
+    );
+  });
+
+  test('a sheet that mounts closed sets the keyboard inset on its container each time it opens, never on the document root', async () => {
+    const setProperty = vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty');
+    stubKeyboardHeight(300);
+    const screen = await render(<InputSheet isOpen={false} />);
+
+    async function openFocusAndClose() {
+      await screen.rerender(<InputSheet isOpen />);
+      await page.getByRole('textbox').click();
+      const container = page.getByTestId('container').element() as HTMLElement;
+      await expect
+        .poll(() => getKeyboardInsets(setProperty, container).at(-1))
+        .toBe(300);
+
+      await screen.rerender(<InputSheet isOpen={false} />);
+      await expect
+        .element(page.getByTestId('container'))
+        .not.toBeInTheDocument();
+      expect(getKeyboardInsets(setProperty, container).at(-1)).toBe(0);
+    }
+
+    await openFocusAndClose();
+    await openFocusAndClose();
+    expect(getKeyboardInsets(setProperty, document.documentElement)).toEqual(
+      []
+    );
+  });
+
+  test.each([false, true])(
+    'a sheet mounted with isOpen=%s keeps the inset useVirtualKeyboard set on the document root',
+    async (isOpen) => {
+      onTestFinished(() => {
+        document.documentElement.style.removeProperty(
+          '--keyboard-inset-height'
+        );
+      });
+      stubKeyboardHeight(300);
+      const screen = await render(<RootKeyboardPage />);
+      const input = page.getByRole('textbox', { name: 'Search' });
+      await input.click();
+      await expect.poll(getRootKeyboardInset).toBe(300);
+
+      await screen.rerender(<RootKeyboardPage sheetProps={{ isOpen }} />);
+      await expect.element(page.getByTestId('sheet')).toBeInTheDocument();
+      if (isOpen) {
+        await expect.element(page.getByTestId('container')).toBeVisible();
+      }
+      await waitPastKeyboardDebounce();
+      expect(getRootKeyboardInset()).toBe(300);
+
+      await screen.rerender(<RootKeyboardPage />);
+      await expect.element(page.getByTestId('sheet')).not.toBeInTheDocument();
+      expect(getRootKeyboardInset()).toBe(300);
+
+      // Let the hook's pending focusout update run before the next test.
+      (input.element() as HTMLElement).blur();
+      await expect.poll(getRootKeyboardInset).toBe(0);
+    }
+  );
+});
+
+function InputSheet({ isOpen }: { isOpen: boolean }) {
+  return (
+    <Sheet isOpen={isOpen} onClose={() => {}}>
+      <Sheet.Container data-testid="container">
+        <Sheet.Content>
+          <input aria-label="Message" />
+        </Sheet.Content>
+      </Sheet.Container>
+    </Sheet>
+  );
+}
+
+function RootKeyboardPage({
+  sheetProps,
+}: {
+  sheetProps?: Omit<Partial<SheetProps>, 'children'>;
+}) {
+  useVirtualKeyboard();
+  return (
+    <>
+      <input aria-label="Search" />
+      {sheetProps && <TestSheet sheetProps={sheetProps} />}
+    </>
+  );
+}
+
+// The hook reads the Virtual Keyboard API in Chromium (localhost is a secure
+// context) and the visual viewport elsewhere, so stub both.
+function stubKeyboardHeight(height: number) {
+  const viewport = window.visualViewport;
+  if (!viewport) throw new Error('Expected visualViewport to be supported');
+  vi.spyOn(viewport, 'height', 'get').mockReturnValue(
+    window.innerHeight - height
+  );
+  if ('virtualKeyboard' in navigator) {
+    vi.spyOn(
+      navigator.virtualKeyboard as { boundingRect: DOMRect },
+      'boundingRect',
+      'get'
+    ).mockReturnValue(
+      new DOMRect(0, window.innerHeight - height, window.innerWidth, height)
+    );
+  }
+}
+
+async function waitPastKeyboardDebounce() {
+  await new Promise((resolve) => setTimeout(resolve, 200));
+}
+
+// Reads `0px` or `env(keyboard-inset-height, 0px)`.
+function parseKeyboardInset(value: string) {
+  return Number(/(\d+)px/.exec(value)?.[1]);
+}
+
+function getRootKeyboardInset() {
+  return parseKeyboardInset(
+    document.documentElement.style.getPropertyValue('--keyboard-inset-height')
+  );
+}
+
+function getKeyboardInsets(
+  setProperty: MockInstance<CSSStyleDeclaration['setProperty']>,
+  element: HTMLElement
+) {
+  return setProperty.mock.calls.flatMap(([name, value], index) =>
+    name === '--keyboard-inset-height' &&
+    setProperty.mock.contexts[index] === element.style
+      ? [parseKeyboardInset(String(value))]
+      : []
+  );
+}
 
 function TestSheet({
   sheetRef,
