@@ -35,6 +35,7 @@ let initialVirtualKeyboardOverlaysContent: boolean | null = null;
 type UseVirtualKeyboardOptions = {
   /**
    * Ref to the container element to apply `keyboard-inset-height` CSS variable updates.
+   * When passed, nothing is written while the ref is empty.
    * @default document.documentElement
    */
   containerRef?: RefObject<HTMLElement | null>;
@@ -103,7 +104,16 @@ export function useVirtualKeyboard(options: UseVirtualKeyboardOptions = {}) {
     const vk = getVirtualKeyboardApi();
 
     function setKeyboardInsetHeightEnv(height: number) {
-      const element = containerRef?.current || document.documentElement;
+      /**
+       * With a `containerRef`, only write to that container. Falling back to
+       * the root while it isn't mounted (e.g. a closed sheet) changes an
+       * inherited property for the whole page, which is costly on large pages.
+       */
+      const element = containerRef
+        ? containerRef.current
+        : document.documentElement;
+
+      if (!element) return;
 
       if (vk) {
         element.style.setProperty(
