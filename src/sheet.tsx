@@ -170,15 +170,17 @@ export const Sheet = forwardRef<any, SheetProps>(
         const sheetElement = sheetRef.current;
         if (!sheetElement) return;
 
-        const inputRect = focusedElement.getBoundingClientRect();
-        const containerRect = sheetElement.getBoundingClientRect();
-        const scroller = sheetElement.querySelector(
+        const scroller = sheetElement.querySelector<HTMLElement>(
           '.react-modal-sheet-content-scroller'
-        ) as HTMLElement;
+        );
+        if (!scroller) return;
+
+        const inputRect = focusedElement.getBoundingClientRect();
+        const scrollerRect = scroller.getBoundingClientRect();
 
         const scrollTarget = Math.max(
           inputRect.top -
-            containerRect.top +
+            scrollerRect.top +
             scroller.scrollTop -
             inputRect.height,
           0
