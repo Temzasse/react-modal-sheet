@@ -1,6 +1,7 @@
 import {
   animate,
   type DragHandler,
+  mix,
   motion,
   type Transition,
   useMotionValue,
@@ -26,6 +27,7 @@ import {
 } from './constants';
 import { ExposedSheetContext, InternalSheetContext } from './context';
 import { useDimensions } from './hooks/use-dimensions';
+import { useIsomorphicLayoutEffect } from './hooks/use-isomorphic-layout-effect';
 import { useKeyboardAvoidance } from './hooks/use-keyboard-avoidance';
 import { useModalEffect } from './hooks/use-modal-effect';
 import { usePreventScroll } from './hooks/use-prevent-scroll';
@@ -37,6 +39,7 @@ import type {
   ExposedContextType,
   InternalContextType,
   SheetProps,
+  SheetSnapPoint,
 } from './types';
 import { applyStyles, clamp, waitForElement, willOpenKeyboard } from './utils';
 
@@ -107,6 +110,52 @@ export const Sheet = forwardRef<any, SheetProps>(
         : [];
     }, [sheetHeight, snapPointsProp?.join('')]);
 
+    // currentSnap can lag behind the target until the animation completes.
+    const activeSnap = useRef<{
+      snapIndex: number;
+      startRatio: number;
+      progress: number;
+    } | null>(null);
+
+    const syncSnapPosition = useStableCallback(() => {
+      const snap = activeSnap.current;
+      if (!snap || !isOpen) return;
+
+      const target = snapPoints[snap.snapIndex];
+      if (!target) return;
+
+      const startY = snap.startRatio * sheetHeight;
+      y.set(mix(startY, target.snapValueY, snap.progress));
+    });
+
+    const animateTo = useStableCallback((target: number | SheetSnapPoint) => {
+      if (typeof target === 'number') {
+        activeSnap.current = null;
+        return animate(y, target, animationOptions);
+      }
+
+      // Animate progress so both endpoints can follow changes in sheet height.
+      const startY = y.get();
+      const snap = {
+        snapIndex: target.snapIndex,
+        startRatio: startY / closedY,
+        // Let Motion skip the tween if we're already at the target.
+        progress: startY === target.snapValueY ? 1 : 0,
+      };
+      activeSnap.current = snap;
+
+      return y.start((onComplete) =>
+        animate(snap.progress, 1, {
+          ...animationOptions,
+          onUpdate: (progress) => {
+            snap.progress = progress;
+            syncSnapPosition();
+          },
+          onComplete,
+        })
+      );
+    });
+
     const updateSnap = useStableCallback((snapIndex: number) => {
       setCurrentSnap(snapIndex);
       onSnap?.(snapIndex);
@@ -145,10 +194,8 @@ export const Sheet = forwardRef<any, SheetProps>(
         return;
       }
 
-      await animate(y, snapPoint.snapValueY, {
-        ...animationOptions,
-        onComplete: () => updateSnap(snapIndex),
-      });
+      await animateTo(snapPoint);
+      updateSnap(snapIndex);
     });
 
     const keyboard = useKeyboardAvoidance({
@@ -162,7 +209,7 @@ export const Sheet = forwardRef<any, SheetProps>(
          * move it there to make sure the focused input is not covered by the keyboard
          */
         if (lastSnapPoint && lastSnapPoint.snapIndex !== currentSnap) {
-          await animate(y, lastSnapPoint.snapValueY, animationOptions);
+          await animateTo(lastSnapPoint);
           updateSnap(lastSnapPoint.snapIndex);
         }
       },
@@ -211,6 +258,8 @@ export const Sheet = forwardRef<any, SheetProps>(
     });
 
     const onDragStart = useStableCallback<DragHandler>((event, info) => {
+      if (activeSnap.current) y.stop();
+      activeSnap.current = null;
       blurActiveInput();
       onDragStartProp?.(event, info);
     });
@@ -244,32 +293,20 @@ export const Sheet = forwardRef<any, SheetProps>(
         dragVelocityThreshold,
       });
 
-      let yTo = result.yTo;
+      const wouldClose = result.yTo + 1 >= sheetHeight; // Allow 1px for rounding.
+      let target: number | SheetSnapPoint = result.yTo;
 
-      // If disableDismiss is true, prevent closing via gesture
-      if (disableDismiss && yTo + 1 >= sheetHeight) {
-        // Use the bottom-most open snap point
-        const bottomSnapPoint = snapPoints.find((s) => s.snapValue > 0);
-
-        if (bottomSnapPoint) {
-          yTo = bottomSnapPoint.snapValueY;
-          updateSnap(bottomSnapPoint.snapIndex);
-        } else {
-          // If no open snap points available, stay at current position
-          yTo = currentY;
-        }
+      if (disableDismiss && wouldClose) {
+        // Use the lowest open snap point or stay at the current position.
+        target = snapPoints.find((point) => point.snapValue > 0) ?? currentY;
       } else if (result.snapIndex !== undefined) {
-        updateSnap(result.snapIndex);
+        target = snapPoints[result.snapIndex];
       }
 
-      // Update the spring value so that the sheet is animated to the snap point
-      animate(y, yTo, animationOptions);
+      if (typeof target !== 'number') updateSnap(target.snapIndex);
+      animateTo(target);
 
-      // +1px for imprecision tolerance
-      // Only call onClose if disableDismiss is false or if we're actually closing
-      if (yTo + 1 >= sheetHeight && !disableDismiss) {
-        onClose();
-      }
+      if (wouldClose && !disableDismiss) onClose();
 
       // Reset indicator rotation after dragging
       indicatorRotation.set(0);
@@ -283,6 +320,12 @@ export const Sheet = forwardRef<any, SheetProps>(
       rootId: modalEffectRootId,
       startThreshold: modalEffectThreshold,
     });
+
+    // Run after useModalEffect so its y listener sees the new sheet height.
+    useIsomorphicLayoutEffect(syncSnapPosition, [
+      sheetHeight,
+      syncSnapPosition,
+    ]);
 
     /**
      * Motion should handle body scroll locking but it's not working properly on iOS.
@@ -307,15 +350,13 @@ export const Sheet = forwardRef<any, SheetProps>(
         const initialSnapPoint =
           initialSnap !== undefined ? getSnapPoint(initialSnap) : null;
 
-        const yTo = initialSnapPoint?.snapValueY ?? 0;
-
-        await animate(y, yTo, animationOptions);
+        await animateTo(initialSnapPoint ?? 0);
         if (initialSnap !== undefined) updateSnap(initialSnap);
         onOpenEnd?.();
       },
       onClosing: async () => {
         onCloseStart?.();
-        await animate(y, closedY, animationOptions);
+        await animateTo(closedY);
         onCloseEnd?.();
       },
     });
