@@ -1,3 +1,4 @@
+import type { AnimationPlaybackControlsWithThen } from 'motion';
 import React, { createRef, StrictMode, type RefObject } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { render } from 'vitest-browser-react';
@@ -167,6 +168,38 @@ test('header dragging moves the sheet before release and settles at a snap', asy
   expect(onSnap).toHaveBeenLastCalledWith(2);
 });
 
+test('dragging cancels an in-flight snap without reporting its target', async () => {
+  const sheetRef = createRef<SheetRef>();
+  const onSnap = vi.fn();
+  await render(
+    <TestSheet
+      sheetRef={sheetRef}
+      contentHeight={400}
+      sheetProps={{
+        detent: 'content',
+        snapPoints: [0, 0.9, 1],
+        initialSnap: 2,
+        onSnap,
+      }}
+    />
+  );
+  await expect.poll(() => onSnap).toHaveBeenCalledWith(2);
+  const sheet = getSheet(sheetRef);
+  pauseSnapHalfway(sheet, 1);
+  await expect.poll(() => sheet.y.get()).toBeGreaterThan(0);
+
+  await drag({
+    target: page.getByTestId('header'),
+    deltaY: -100,
+    whileDragging: async () => {
+      expect(getSheet(sheetRef).y.isAnimating()).toBe(false);
+      expect(onSnap).toHaveBeenCalledTimes(1);
+    },
+  });
+  await expectSheetAt({ sheetRef, y: 0 });
+  await expect.poll(() => onSnap.mock.calls).toEqual([[2], [2]]);
+});
+
 test('dragging upward cannot move past fully open', async () => {
   const sheetRef = createRef<SheetRef>();
   await render(
@@ -320,6 +353,81 @@ test('content drag control can depend on the current snap', async () => {
   await expectSheetAt({ sheetRef, y: 0 });
 });
 
+test('keeps the selected pixel snap visible as content shrinks and grows', async () => {
+  const sheetRef = createRef<SheetRef>();
+  const onSnap = vi.fn();
+  const onClose = vi.fn();
+  const sheet = (height: number) => (
+    <div id="app-root">
+      <TestSheet
+        sheetRef={sheetRef}
+        contentHeight={height}
+        sheetProps={{
+          detent: 'content',
+          modalEffectRootId: 'app-root',
+          snapPoints: [0, 100, 1],
+          initialSnap: 1,
+          onSnap,
+          onClose,
+        }}
+      />
+    </div>
+  );
+  const screen = await render(sheet(600));
+  await expect.poll(() => onSnap).toHaveBeenCalledWith(1);
+
+  for (const height of [150, 500]) {
+    const previousHeight = getSheet(sheetRef).height;
+    await screen.rerender(sheet(height));
+    await expect.poll(() => getSheet(sheetRef).height).not.toBe(previousHeight);
+    await expectSheetAt({ sheetRef, y: getSheet(sheetRef).height - 100 });
+    expect(getSheet(sheetRef).yInverted.get()).toBe(100);
+    // The effect starts above this snap, even after the sheet shrinks.
+    expect(document.getElementById('app-root')?.style.borderTopLeftRadius).toBe(
+      '0px'
+    );
+    expect(getSheet(sheetRef).currentSnap).toBe(1);
+  }
+  expect(onSnap).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+test('preserves snap progress when content shrinks mid-animation', async () => {
+  const sheetRef = createRef<SheetRef>();
+  const onSnap = vi.fn();
+  const sheet = (height: number) => (
+    <TestSheet
+      sheetRef={sheetRef}
+      contentHeight={height}
+      sheetProps={{
+        detent: 'content',
+        snapPoints: [0, 0.25, 0.5, 1],
+        initialSnap: 2,
+        tweenConfig: { duration: 0.2, ease: 'linear' },
+        onSnap,
+      }}
+    />
+  );
+  const screen = await render(sheet(600));
+  await expect.poll(() => onSnap).toHaveBeenLastCalledWith(2);
+  const height = getSheet(sheetRef).height;
+  await expectSheetAt({ sheetRef, y: height / 2 });
+
+  const animation = pauseSnapHalfway(getSheet(sheetRef), 1);
+  // Halfway from 50% to 25% visible leaves 37.5% of the sheet visible.
+  await expectSheetAt({ sheetRef, y: height * 0.625 });
+
+  await screen.rerender(sheet(200));
+  await expect.poll(() => getSheet(sheetRef).height).toBeLessThan(height);
+  const resizedHeight = getSheet(sheetRef).height;
+  await expectSheetAt({ sheetRef, y: resizedHeight * 0.625 });
+
+  animation.play();
+  await expect.poll(() => onSnap).toHaveBeenLastCalledWith(1);
+  await expectSheetAt({ sheetRef, y: resizedHeight * 0.75 });
+  expect(onSnap).toHaveBeenCalledTimes(2);
+});
+
 test('remeasures snap points after viewport resize and still supports dragging', async () => {
   const sheetRef = createRef<SheetRef>();
   const originalViewport = {
@@ -334,6 +442,7 @@ test('remeasures snap points after viewport resize and still supports dragging',
   );
   try {
     await expectSheetAt({ sheetRef, y: 0 });
+    const originalHeight = getSheet(sheetRef).height;
     await page.viewport(500, 600);
     await expect.poll(() => getSheet(sheetRef).height).toBe(566);
     expect(getSheet(sheetRef).snapPoints[1]).toEqual({
@@ -347,6 +456,8 @@ test('remeasures snap points after viewport resize and still supports dragging',
     await expect
       .element(page.getByTestId('current-snap'))
       .toHaveTextContent('1');
+    await page.viewport(originalViewport.width, originalViewport.height);
+    await expectSheetAt({ sheetRef, y: originalHeight / 2 });
     await page.getByRole('button', { name: 'Snap fully open' }).click();
     await expectSheetAt({ sheetRef, y: 0 });
   } finally {
@@ -677,6 +788,15 @@ async function expectSheetAt({
     )
     .toBeCloseTo(window.innerHeight - getSheet(sheetRef).height + y, 0);
   await expect.element(page.getByTestId('sheet')).toBeVisible();
+}
+
+function pauseSnapHalfway(sheet: SheetRef, index: number) {
+  sheet.snapTo(index);
+  // MotionValue exposes only a subset of the playback controls returned by animate().
+  const animation = sheet.y.animation as AnimationPlaybackControlsWithThen;
+  animation.pause();
+  animation.time = animation.duration / 2;
+  return animation;
 }
 
 async function drag({
