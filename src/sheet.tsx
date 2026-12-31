@@ -26,6 +26,7 @@ import {
 } from './constants';
 import { ExposedSheetContext, InternalSheetContext } from './context';
 import { useDimensions } from './hooks/use-dimensions';
+import { useIsomorphicLayoutEffect } from './hooks/use-isomorphic-layout-effect';
 import { useKeyboardAvoidance } from './hooks/use-keyboard-avoidance';
 import { useModalEffect } from './hooks/use-modal-effect';
 import { usePreventScroll } from './hooks/use-prevent-scroll';
@@ -82,6 +83,14 @@ export const Sheet = forwardRef<any, SheetProps>(
     const { windowHeight } = useDimensions();
     const closedY = sheetHeight > 0 ? sheetHeight : windowHeight;
     const y = useMotionValue(closedY);
+    const hasSyncedInitialYRef = useRef(false);
+
+    useIsomorphicLayoutEffect(() => {
+      if (hasSyncedInitialYRef.current || sheetHeight <= 0) return;
+      hasSyncedInitialYRef.current = true;
+      y.set(sheetHeight);
+    }, [sheetHeight, y]);
+
     const yInverted = useTransform(y, (val) => Math.max(sheetHeight - val, 0));
     const yProgress = useTransform(y, (val) => clamp(1 - val / closedY, 0, 1));
     const indicatorRotation = useMotionValue(0);
