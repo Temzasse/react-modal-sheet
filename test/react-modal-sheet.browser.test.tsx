@@ -87,6 +87,38 @@ test('opens, closes, and reopens with ordered lifecycle callbacks', async () => 
     ]);
 });
 
+test('first open starts from the measured sheet height instead of window height', async () => {
+  const sheetRef = createRef<SheetRef>();
+  let yAtAnimationStart: number | undefined;
+  const sheetProps = {
+    detent: 'content' as const,
+    onOpenStart: () => {
+      sheetRef.current?.y.on('animationStart', () => {
+        yAtAnimationStart = sheetRef.current?.y.get();
+      });
+    },
+  };
+  const screen = await render(
+    <TestSheet
+      sheetRef={sheetRef}
+      sheetProps={{ ...sheetProps, isOpen: false }}
+      contentHeight={100}
+    />
+  );
+  await screen.rerender(
+    <TestSheet
+      sheetRef={sheetRef}
+      sheetProps={sheetProps}
+      contentHeight={100}
+    />
+  );
+  await expectSheetAt({ sheetRef, y: 0 });
+  const height = getSheet(sheetRef).height;
+  expect(height).toBeGreaterThan(0);
+  expect(height).toBeLessThan(window.innerHeight);
+  expect(yAtAnimationStart).toBe(height);
+});
+
 test('initialSnap, snapTo, context, and rendered position agree', async () => {
   const sheetRef = createRef<SheetRef>();
   const onSnap = vi.fn();
